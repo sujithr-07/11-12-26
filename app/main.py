@@ -15,6 +15,16 @@ from app.rate_limit import rate_limit
 Base.metadata.create_all(bind=engine)
 app = FastAPI(title="Chat App")
 
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],            # dev only; restrict in production
+    allow_methods=["*"],
+    allow_headers=["*"],            # includes X-API-Key
+)
+
 
 # ---------------- Task 1 routes ----------------
 
@@ -119,11 +129,24 @@ def chat(session_id: uuid.UUID, body: dict, db: DBSession = Depends(get_db),
             for chunk in stream_chat_completion(history):
                 if isinstance(chunk, dict):
                     usage = chunk["__usage__"]
-                    _update_usage(db, session.id, usage["input_tokens"], usage["output_tokens"])
+
+                    # Save the reply (critical)
                     db.add(Message(session_id=session.id, role="assistant",
                                    content="".join(full_reply),
                                    tokens=usage["output_tokens"] or count_tokens("".join(full_reply))))
                     db.commit()
+
+                    # Track usage (non-critical)
+                    try:
+                        _update_usage(db, session.id,
+                                      usage.get("input_tokens") or 0,
+                                      usage.get("output_tokens") or 0)
+                        db.commit()
+                    except Exception:
+                        import traceback
+                        traceback.print_exc()
+                        db.rollback()
+
                     yield "data: " + json.dumps({"type": "done", "usage": usage}) + "\n\n"
                 else:
                     full_reply.append(chunk)
@@ -134,6 +157,8 @@ def chat(session_id: uuid.UUID, body: dict, db: DBSession = Depends(get_db),
                 "detail": "The assistant is temporarily unavailable. Please try again in a moment."
             }) + "\n\n"
         except Exception:
+            import traceback
+            traceback.print_exc()
             db.rollback()
             yield "data: " + json.dumps({
                 "type": "error",
@@ -141,7 +166,6 @@ def chat(session_id: uuid.UUID, body: dict, db: DBSession = Depends(get_db),
             }) + "\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
-
 
 @app.get("/sessions/{session_id}/usage", dependencies=[Depends(require_api_key)])
 def get_usage(session_id: uuid.UUID, db: DBSession = Depends(get_db)):
@@ -158,3 +182,5 @@ def get_usage(session_id: uuid.UUID, db: DBSession = Depends(get_db)):
         "output_cost_usd": float(usage.output_cost),
         "total_cost_usd": float(usage.input_cost + usage.output_cost),
     }
+
+app.mount("/", StaticFiles(directory="frontend", html=True), name="frontend")

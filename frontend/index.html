@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Chat App</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { font-family: system-ui, sans-serif; display: flex; height: 100vh; }
+  #sidebar { width: 240px; background: #1e1e2e; color: #cdd6f4; padding: 12px;
+             display: flex; flex-direction: column; gap: 8px; }
+  #sidebar h2 { font-size: 15px; opacity: .7; }
+  .session { padding: 8px; border-radius: 6px; cursor: pointer; font-size: 13px;
+             background: #313244; word-break: break-all; }
+  .session:hover, .session.active { background: #45475a; }
+  #main { flex: 1; display: flex; flex-direction: column; }
+  header { padding: 10px 16px; background: #f4f4f7; border-bottom: 1px solid #ddd; }
+  #chat { flex: 1; overflow-y: auto; padding: 16px; display: flex;
+          flex-direction: column; gap: 10px; background: #fff; }
+  .msg { max-width: 70%; padding: 10px 14px; border-radius: 12px;
+         white-space: pre-wrap; font-size: 14px; }
+  .user { align-self: flex-end; background: #3b82f6; color: #fff;
+          border-bottom-right-radius: 2px; }
+  .assistant { align-self: flex-start; background: #e5e7eb; color: #111;
+               border-bottom-left-radius: 2px; }
+  .banner { padding: 10px 14px; border-radius: 8px; font-size: 13px; margin: 0 16px; }
+  .banner.loading { background: #fef9c3; color: #854d0e; }
+  .banner.error   { background: #fee2e2; color: #991b1b; }
+  .banner.ratelimit { background: #ffedd5; color: #9a3412; }
+  #inputbar { display: flex; gap: 8px; padding: 12px; border-top: 1px solid #ddd; }
+  #inputbar input { flex: 1; padding: 10px; border: 1px solid #ccc; border-radius: 8px; }
+  #inputbar button { padding: 10px 18px; border: none; background: #3b82f6;
+                     color: #fff; border-radius: 8px; cursor: pointer; }
+  #inputbar button:disabled { background: #9ca3af; cursor: not-allowed; }
+  dialog { border: none; border-radius: 10px; padding: 20px; }
+  dialog input { width: 100%; padding: 8px; margin-top: 8px; }
+  dialog button { margin-top: 12px; padding: 8px 16px; background: #3b82f6;
+                  color: #fff; border: none; border-radius: 6px; cursor: pointer; }
+</style>
+</head>
+<body>
+
+<aside id="sidebar">
+  <h2>Sessions</h2>
+  <div id="sessions"></div>
+  <button id="newSessionBtn" style="padding:8px;border:none;border-radius:6px;
+          background:#a6e3a1;cursor:pointer;">+ New session</button>
+  <button id="settingsBtn" style="padding:8px;border:none;border-radius:6px;
+          background:#89b4fa;cursor:pointer;margin-top:auto;">⚙ Settings</button>
+</aside>
+
+<div id="main">
+  <header><b id="sessionTitle">No session selected</b></header>
+  <div id="banners"></div>
+  <div id="chat"></div>
+  <div id="inputbar">
+    <input id="msgInput" placeholder="Type a message…"
+           onkeydown="if(event.key==='Enter') sendMessage()">
+    <button id="sendBtn" onclick="sendMessage()">Send</button>
+  </div>
+</div>
+
+<dialog id="settingsDialog">
+  <h3>Settings</h3>
+  <p style="font-size:13px;color:#666">API key is stored only in your browser (localStorage).</p>
+  <input id="apiKeyInput" type="password" placeholder="X-API-Key value">
+  <button onclick="saveSettings()">Save</button>
+</dialog>
+
+<script>
+const API = "http://127.0.0.1:8000";
+let currentSession = null;
+let busy = false;
+
+// ---------- API key (settings field, NOT in source code) ----------
+function getApiKey() { return localStorage.getItem("chat_api_key") || ""; }
+function saveSettings() {
+  localStorage.setItem("chat_api_key", document.getElementById("apiKeyInput").value.trim());
+  document.getElementById("settingsDialog").close();
+  if (!currentSession) loadSessions();
+}
+function requireKey() {
+  if (!getApiKey()) { openSettings(); return false; }
+  return true;
+}
+function openSettings() {
+  document.getElementById("apiKeyInput").value = getApiKey();
+  document.getElementById("settingsDialog").showModal();
+}
+document.getElementById("settingsBtn").onclick = openSettings;
+
+// ---------- helpers ----------
+function headers(extra = {}) {
+  return { "X-API-Key": getApiKey(), "Content-Type": "application/json", ...extra };
+}
+function showBanner(type, text) {
+  clearBanners();
+  const div = document.createElement("div");
+  div.className = "banner " + type;
+  div.textContent = text;
+  document.getElementById("banners").appendChild(div);
+}
+function clearBanners() { document.getElementById("banners").innerHTML = ""; }
+function addMsg(role, text) {
+  const div = document.createElement("div");
+  div.className = "msg " + role;
+  div.textContent = text;
+  document.getElementById("chat").appendChild(div);
+  document.getElementById("chat").scrollTop = 1e9;
+  return div;
+}
+
+// ---------- sessions ----------
+async function loadSessions() {
+  const res = await fetch(`${API}/sessions`, { method: "POST", headers: headers() });
+  if (!res.ok) return showBanner("error", "Could not create session: " + res.status);
+  const s = await res.json();
+  const div = document.createElement("div");
+  div.className = "session" + (s.id === currentSession ? " active" : "");
+  div.textContent = "Session " + s.id.slice(0, 8) + "…";
+  div.onclick = () => openSession(s.id);
+  document.getElementById("sessions").prepend(div);
+  openSession(s.id);
+}
+document.getElementById("newSessionBtn").onclick = () => { if (requireKey()) loadSessions(); };
+
+async function openSession(id) {
+  currentSession = id;
+  document.querySelectorAll(".session").forEach(el =>
+    el.classList.toggle("active", el.textContent.includes(id.slice(0, 8))));
+  document.getElementById("sessionTitle").textContent = "Session " + id.slice(0, 8) + "…";
+  document.getElementById("chat").innerHTML = "";
+
+  // Load previous messages for this session
+  const res = await fetch(`${API}/sessions/${id}/messages`, { headers: headers() });
+  if (res.status === 401) return showBanner("error", "Invalid API key. Check ⚙ Settings.");
+  if (!res.ok) return showBanner("error", "Failed to load history (" + res.status + ")");
+  const msgs = await res.json();
+  msgs.forEach(m => addMsg(m.role, m.content));
+  if (!msgs.length) showBanner("loading", "No messages yet — say hello!");
+}
+
+// ---------- streaming chat ----------
+async function sendMessage() {
+  if (busy || !requireKey()) return;
+  const input = document.getElementById("msgInput");
+  const text = input.value.trim();
+  if (!text || !currentSession) return;
+  input.value = "";
+  busy = true;
+  document.getElementById("sendBtn").disabled = true;
+  clearBanners();
+  addMsg("user", text);
+  const replyDiv = addMsg("assistant", "");
+  showBanner("loading", "⏳ Waiting for the assistant…");
+
+  let retryAfter = null;
+  try {
+    const res = await fetch(`${API}/sessions/${currentSession}/chat`, {
+      method: "POST", headers: headers(),
+      body: JSON.stringify({ content: text }),
+    });
+
+    if (res.status === 429) {
+      retryAfter = res.headers.get("Retry-After");
+      const mins = retryAfter ? Math.ceil(retryAfter / 60) : "?";
+      showBanner("ratelimit", `🚦 Rate limit exceeded. Try again in ~${mins} minute(s).`);
+      replyDiv.remove();
+      return;
+    }
+    if (res.status === 401) {
+      showBanner("error", "Invalid API key. Check ⚙ Settings.");
+      replyDiv.remove();
+      return;
+    }
+    if (!res.ok) {
+      showBanner("error", "Server error (" + res.status + "). Please try again.");
+      replyDiv.remove();
+      return;
+    }
+
+    // Stream the response progressively
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "", got = false;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const events = buffer.split("\n\n");
+      buffer = events.pop();
+      for (const ev of events) {
+        const line = ev.replace(/^data: /, "").trim();
+        if (!line) continue;
+        const data = JSON.parse(line);
+        if (data.type === "delta") {
+          if (!got) clearBanners();
+          got = true;
+          replyDiv.textContent += data.content;           // progressive render
+          document.getElementById("chat").scrollTop = 1e9;
+        } else if (data.type === "done") {
+          const u = data.usage;
+          if (u) showBanner("loading",
+            `✔ Done — ${u.input_tokens} in / ${u.output_tokens} out tokens`);
+        } else if (data.type === "error") {
+          showBanner("error", "⚠ " + data.detail);
+        }
+      }
+    }
+  } catch (err) {
+    replyDiv.remove();
+    showBanner("error", "Connection problem: " + err.message +
+      " — is the backend running on " + API + "?");
+  } finally {
+    busy = false;
+    document.getElementById("sendBtn").disabled = false;
+  }
+}
+</script>
+</body>
+</html>
