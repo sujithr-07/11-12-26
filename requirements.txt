@@ -6,3 +6,5 @@ pydantic-settings
 openai            
 pytest
 httpx
+tenacity
+pytest-cov
