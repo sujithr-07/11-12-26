@@ -7,3 +7,4 @@ openai
 pytest
 httpx
 tenacity
+pytest-cov
